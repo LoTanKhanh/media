@@ -5502,7 +5502,14 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
       const files = e.target.files ? Array.from(e.target.files) : [];
       clearFileInputs();
       if (files.length > 0) {
+        if (!files.some(f => f && f.name && detectMediaType(f.name))) {
+          const sample = files.slice(0, 3).map(f => f.name).join(', ');
+          uiAlert(`Nhận được ${files.length} file nhưng không có ảnh/video nào.\n(${sample})`);
+          return;
+        }
         loadFiles(files);
+      } else if (isAppleTouchDevice()) {
+        uiAlert('Không nhận được file nào từ folder.\n\nNếu folder có biểu tượng đám mây (chưa tải về máy): mở app Tệp, nhấn giữ folder → "Tải về", đợi tải xong rồi chọn lại.\n\nHoặc dùng nút "Chọn File Cụ Thể": vào folder → Chọn → Chọn tất cả → Mở.');
       }
     });
 
