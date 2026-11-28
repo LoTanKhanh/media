@@ -5445,10 +5445,9 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
     async function triggerFolderPicker() {
       clearFileInputs();
 
-      // On iPhone / iPad (iOS / iPadOS), WebKit blocks folder selecting
+      // iPhone / iPad: iOS mới (>=18.4) hỗ trợ chọn cả folder qua webkitdirectory
       if (isAppleTouchDevice()) {
-        showToast('Trên iPhone & iPad, hệ điều hành chỉ hỗ trợ chọn nhiều ảnh/video trực tiếp', 3500);
-        fileInput.click();
+        dirInput.click();
         setTimeout(() => openDropdownMenu.classList.remove('show'), 150);
         return;
       }
