@@ -4041,6 +4041,7 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
     const THUMB_LIMIT = { photo: 3, video: 1 };
     let thumbDone = 0;
     let thumbTotal = 0;
+    let thumbFailCount = 0;
 
     function needsThumb(it) { return !it.thumbBlob && !it.thumbFailed && !it._deleted; }
 
@@ -4091,12 +4092,40 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
         v.preload = 'auto';
         v.src = url;
         await withTimeout(waitEvent(v, 'loadedmetadata'), 12000);
-        const target = Math.min(1, (isFinite(v.duration) ? v.duration : 1) / 10);
-        if (target > 0) {
-          v.currentTime = target;
-          await withTimeout(Promise.race([waitEvent(v, 'seeked'), waitEvent(v, 'loadeddata')]), 8000);
+        const dur = isFinite(v.duration) ? v.duration : 0;
+        const seekTo = (t) => new Promise((resolve) => {
+          let done = false;
+          const fin = () => { if (!done) { done = true; resolve(); } };
+          v.addEventListener('seeked', fin, { once: true });
+          setTimeout(fin, 6000);
+          try { v.currentTime = t; } catch (e) { fin(); }
+        });
+        const frameReady = async () => {
+          // iOS cần "kích" giải mã khung hình trước khi vẽ
+          try { await withTimeout(v.play(), 1500); v.pause(); } catch (e) {}
+          await new Promise(res => {
+            if (v.requestVideoFrameCallback) { v.requestVideoFrameCallback(() => res()); setTimeout(res, 400); }
+            else setTimeout(res, 200);
+          });
+        };
+        const isBlank = (blobCanvasSrc) => {
+          try {
+            const c = document.createElement('canvas'); c.width = 16; c.height = 16;
+            const cx = c.getContext('2d'); cx.drawImage(blobCanvasSrc, 0, 0, 16, 16);
+            const d = cx.getImageData(0, 0, 16, 16).data;
+            let mx = 0;
+            for (let i = 0; i < d.length; i += 4) mx = Math.max(mx, d[i], d[i + 1], d[i + 2]);
+            return mx <= 3;
+          } catch (e) { return false; }
+        };
+        const times = dur > 0 ? [Math.min(1, dur / 10), dur * 0.3, dur * 0.6, 0.05] : [0.05];
+        let out = null;
+        for (const t of times) {
+          await seekTo(t);
+          await frameReady();
+          out = await drawScaled(v, v.videoWidth, v.videoHeight);
+          if (out && !isBlank(v)) break;
         }
-        const out = await drawScaled(v, v.videoWidth, v.videoHeight);
         v.removeAttribute('src');
         v.load();
         return out;
@@ -4148,14 +4177,14 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
         if (it._deleted) return;
         const blob = await getItemBlob(it, false);
         if (blob === NEEDS_PERM) { it._queued = false; return; } // chưa có quyền: để lần sau
-        if (!blob) { it.thumbFailed = true; return; }
+        if (!blob) { it.thumbFailed = true; thumbFailCount++; return; }
         const th = await makeThumb(blob, it.type);
         if (it._deleted) return;
         if (th) {
           it.thumbBlob = th;
           it.thumbUrl = URL.createObjectURL(th);
         } else {
-          it.thumbFailed = true;
+          it.thumbFailed = true; thumbFailCount++;
         }
         if (it._saved !== false) await saveItemsMeta([it]);
         if (it.thumbUrl && !it._deleted) updateCardThumb(it);
@@ -4173,8 +4202,8 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
             thumbRunning[kind]--;
             thumbDone++;
             if (thumbDone >= thumbTotal) {
-              if (thumbTotal >= 5) showToast('Đã tạo xong ảnh thu nhỏ');
-              thumbDone = 0; thumbTotal = 0;
+              if (thumbTotal >= 5) showToast(thumbFailCount ? `Đã tạo ảnh thu nhỏ, ${thumbFailCount} file không tạo được` : 'Đã tạo xong ảnh thu nhỏ', !!thumbFailCount);
+              thumbDone = 0; thumbTotal = 0; thumbFailCount = 0;
             } else if (thumbDone % 10 === 0) {
               showToast(`Đang tạo ảnh thu nhỏ ${thumbDone}/${thumbTotal}...`);
             }
@@ -4212,6 +4241,12 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
       rawFiles = allSaved.filter(i => !i.trashed);
       trashFiles = allSaved.filter(i => i.trashed);
 
+      try {
+        if (!localStorage.getItem('mv_thumb_retry_v2')) {
+          allSaved.forEach(i => { if (i.type === 'video' && i.thumbFailed && !i.thumbBlob) i.thumbFailed = false; });
+          localStorage.setItem('mv_thumb_retry_v2', '1');
+        }
+      } catch (e) {}
       setVideoPlaybackMode(videoPlaybackMode, false);
       setTimeout(() => queueThumbs(rawFiles.concat(trashFiles).filter(needsThumb)), 600);
       initLinkedFolder();
@@ -6427,8 +6462,8 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
 
       if (current.type === 'video') {
         lbVideo.style.display = 'block';
-        // Cảm ứng: ẩn nút điều khiển gốc của iOS cho đến khi chạm vào video
-        lbVideo.controls = !window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+        // Ẩn nút điều khiển gốc cho đến khi bấm/chạm vào video
+        lbVideo.controls = false;
         lbVideo.src = url;
         lbVideo.loop = (videoPlaybackMode === 'repeat-one');
         lbVideo.play().catch(() => {});
