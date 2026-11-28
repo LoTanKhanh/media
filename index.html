@@ -3334,7 +3334,8 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
         <input id="ui-modal-skip" type="checkbox" style="width:18px;height:18px;" />
         <span>Không hỏi lại cho tới khi khởi động lại app</span>
       </label>
-      <div class="ui-modal-actions">
+      <div id="ui-modal-choices" style="display:none;flex-direction:column;gap:8px;margin-top:16px;"></div>
+      <div class="ui-modal-actions" id="ui-modal-actions">
         <button id="ui-modal-cancel" class="btn" data-tip="Hủy" title="Hủy" aria-label="Hủy">Hủy</button>
         <button id="ui-modal-ok" class="btn btn-primary" data-tip="OK" title="OK" aria-label="OK">OK</button>
       </div>
@@ -3554,6 +3555,47 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
         setTimeout(() => { (withInput ? input : ok).focus(); if (withInput) input.select(); }, 30);
       });
     }
+    // Hộp chọn nhiều lựa chọn: trả về id lựa chọn, hoặc null nếu hủy
+    function uiChoice(message, choices) {
+      return new Promise((resolve) => {
+        const back = document.getElementById('ui-modal');
+        const msg = document.getElementById('ui-modal-msg');
+        const box = document.getElementById('ui-modal-choices');
+        const actions = document.getElementById('ui-modal-actions');
+        const input = document.getElementById('ui-modal-input');
+        const skipWrap = document.getElementById('ui-modal-skip-wrap');
+        msg.textContent = message;
+        input.style.display = 'none';
+        skipWrap.style.display = 'none';
+        actions.style.display = 'none';
+        box.innerHTML = '';
+        box.style.display = 'flex';
+        const finish = (r) => {
+          back.classList.remove('show');
+          back.removeEventListener('keydown', onKey);
+          back.removeEventListener('click', onBack);
+          box.style.display = 'none';
+          box.innerHTML = '';
+          actions.style.display = '';
+          resolve(r);
+        };
+        choices.forEach(c => {
+          const b = document.createElement('button');
+          b.className = 'btn' + (c.primary ? ' btn-primary' : '');
+          b.style.width = '100%';
+          b.style.justifyContent = 'center';
+          b.textContent = c.label;
+          b.addEventListener('click', () => finish(c.id));
+          box.appendChild(b);
+        });
+        const onBack = (e) => { if (e.target === back) finish(null); };
+        const onKey = (e) => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); finish(null); } };
+        back.addEventListener('keydown', onKey);
+        back.addEventListener('click', onBack);
+        back.classList.add('show');
+      });
+    }
+
     // Các hộp xác nhận đã chọn "không hỏi lại" (chỉ nhớ trong phiên này, mở lại app là hỏi lại)
     const skipConfirmKeys = new Set();
     function uiConfirm(message, skipKey = null) {
@@ -5719,7 +5761,39 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
       const existingKeys = new Set(rawFiles.map(item => item.key));
       const newItems = [];
       let addedCount = 0;
+      let skippedDup = 0;
       let newAlbumsCreatedCount = 0;
+
+      // Tìm file trùng (cùng loại + cùng dung lượng) với file đã có trong app
+      const dupBuckets = new Map();
+      rawFiles.forEach(it => {
+        if (it._deleted || it.trashed || !it.size) return;
+        const k = it.type + '|' + it.size;
+        if (!dupBuckets.has(k)) dupBuckets.set(k, []);
+        dupBuckets.get(k).push(it);
+      });
+      const dupOf = new Map(); // file mới -> file cũ bị trùng
+      for (const f of Array.from(files)) {
+        if (!f || !f.name || f.name.startsWith('._') || !f.size) continue;
+        const t = detectMediaType(f.name);
+        if (!t) continue;
+        const arr = dupBuckets.get(t + '|' + f.size);
+        if (arr && arr.length) dupOf.set(f, arr.shift());
+      }
+      let dupPolicy = 'add';
+      if (dupOf.size > 0) {
+        dupPolicy = await uiChoice(
+          `Có ${dupOf.size} file trùng (cùng loại, cùng dung lượng) với file đã có trong app.\nĐại ca muốn làm gì?`,
+          [
+            { id: 'skip', label: 'Bỏ qua file trùng', primary: true },
+            { id: 'replace', label: 'Thay thế file cũ bằng file mới' },
+            { id: 'add', label: 'Vẫn thêm vào' },
+            { id: null, label: 'Hủy' }
+          ]
+        );
+        if (!dupPolicy) return;
+      }
+      const replacedOlds = [];
 
       // Chuẩn bị danh mục album hiện có (không phân biệt hoa thường)
       const albumByName = new Map();
@@ -5730,6 +5804,18 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
         if (!f || !f.name || f.name.startsWith('._')) continue;
         const type = detectMediaType(f.name);
         if (!type) continue;
+
+        // Xử lý file trùng theo lựa chọn
+        const oldItem = dupOf.get(f);
+        let inherit = null;
+        if (oldItem) {
+          if (dupPolicy === 'skip') { skippedDup++; continue; }
+          if (dupPolicy === 'replace') {
+            if (oldItem.linked) { skippedDup++; continue; } // file thật trong thư mục liên kết: không thay thế
+            replacedOlds.push(oldItem);
+            inherit = oldItem;
+          }
+        }
 
         // Tự động nhận diện thư mục con
         const subfolder = extractSubfolderName(f);
@@ -5756,7 +5842,8 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
           }
         }
 
-        const key = `${f.name}_${f.size}_${f.lastModified}`;
+        let key = `${f.name}_${f.size}_${f.lastModified}`;
+        if ((dupPolicy === 'add' || dupPolicy === 'replace') && existingKeys.has(key)) key += '_c' + Date.now().toString(36) + addedCount;
         if (!existingKeys.has(key)) {
           existingKeys.add(key);
           newItems.push({
@@ -5765,7 +5852,9 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
             size: f.size,
             lastModified: f.lastModified,
             type: type,
-            albumId: fileAlbumId,
+            albumId: inherit ? inherit.albumId : fileAlbumId,
+            fav: inherit ? !!inherit.fav : false,
+            mark: inherit ? (inherit.mark || 0) : 0,
             _blob: f,
             _saved: false,
             url: null,
@@ -5783,7 +5872,7 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
       }
 
       if (addedCount === 0 && files.length > 0) {
-        showToast('Các file vừa chọn đã có sẵn trong danh sách!');
+        showToast(skippedDup > 0 ? `Đã bỏ qua ${skippedDup} file trùng, không có file mới` : 'Các file vừa chọn đã có sẵn trong danh sách!');
         return;
       }
 
@@ -5794,13 +5883,14 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
 
       // Cập nhật giao diện ngay lập tức
       rawFiles = [...rawFiles, ...newItems];
+      if (replacedOlds.length) await removeItemsSmart(replacedOlds); // thay thế: gỡ file cũ sau khi file mới đã vào danh sách
       renderAlbumSidebar();
       applyFilterAndRender();
 
       if (newAlbumsCreatedCount > 0) {
         showToast(`Đã thêm ${addedCount} file & tự động tạo ${newAlbumsCreatedCount} Album từ các thư mục con!`);
       } else {
-        showToast(`Đã thêm ${addedCount} file mới. Đang lưu vào bộ nhớ...`);
+        showToast(`Đã thêm ${addedCount} file mới${skippedDup ? `, bỏ qua ${skippedDup} file trùng` : ''}${replacedOlds.length ? `, thay thế ${replacedOlds.length} file cũ` : ''}. Đang lưu vào bộ nhớ...`);
       }
 
       // Lưu vào IndexedDB theo từng nhóm nhỏ, báo lỗi nếu không lưu được
