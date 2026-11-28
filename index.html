@@ -6427,6 +6427,8 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
 
       if (current.type === 'video') {
         lbVideo.style.display = 'block';
+        // Cảm ứng: ẩn nút điều khiển gốc của iOS cho đến khi chạm vào video
+        lbVideo.controls = !window.matchMedia('(hover: none) and (pointer: coarse)').matches;
         lbVideo.src = url;
         lbVideo.loop = (videoPlaybackMode === 'repeat-one');
         lbVideo.play().catch(() => {});
@@ -6442,6 +6444,7 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
       if (!lbImg.getAttribute('src') || !lbCurrentItem || lbCurrentItem.type !== 'photo') return;
       showLbError(`Không hiển thị được ảnh này.\nTrình duyệt trên thiết bị này có thể không hỗ trợ định dạng ${itemExt(lbCurrentItem)}.`);
     });
+    lbVideo.addEventListener('click', () => { if (!lbVideo.controls) lbVideo.controls = true; });
     lbVideo.addEventListener('error', () => {
       if (!lbVideo.getAttribute('src') || !lbCurrentItem || lbCurrentItem.type !== 'video') return;
       showLbError(`Không phát được video này.\nThiết bị này có thể không hỗ trợ định dạng ${itemExt(lbCurrentItem)}.\n(iPhone/Safari chỉ phát chắc chắn MP4, MOV, M4V.)`);
