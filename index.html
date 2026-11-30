@@ -3655,6 +3655,7 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
       if (lbVideoModeIcon) lbVideoModeIcon.innerHTML = VIDEO_MODES[mode].icon;
       if (lbVideoModeBtn) lbVideoModeBtn.title = `Chế độ phát video: ${VIDEO_MODES[mode].name}`;
       if (lbVideo) lbVideo.loop = (mode === 'repeat-one');
+      try { plannedNext = null; if (lightbox.classList.contains('active') && lbCurrentItem && lbCurrentItem.type === 'video') planAndPreloadNext(); } catch (e) {}
 
       if (lbVideoModeMenu) {
         lbVideoModeMenu.querySelectorAll('.dropdown-item').forEach(el => {
@@ -6408,6 +6409,7 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
       hideLbError();
       lbImg.removeAttribute('src');
       if (lbCurrentItem) { dropUrl(lbCurrentItem); lbCurrentItem = null; }
+      clearPreload(null); plannedNext = null;
       activePlaybackFiles = null;
       if (lbFavDirty) { lbFavDirty = false; renderAlbumSidebar(); applyFilterAndRender(); }
     }
@@ -6425,6 +6427,47 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
     function showLbError(msg) { lbErrorEl.textContent = msg; lbErrorEl.style.display = 'flex'; }
     function hideLbError() { lbErrorEl.style.display = 'none'; }
     function itemExt(it) { return it ? it.name.split('.').pop().toUpperCase() : ''; }
+
+    // Chọn trước video kế tiếp + nạp sẵn file để chuyển video không bị khựng
+    let plannedNext = null;      // { from: index hiện tại, idx: index video kế }
+    let preloadItem = null;
+    let preloadVid = null;
+    function pickNextVideoIdx(activeList, from) {
+      if (videoPlaybackMode === 'repeat-one') return -1;
+      const vids = [];
+      activeList.forEach((f, i) => { if (f.type === 'video') vids.push(i); });
+      if (!vids.length) return -1;
+      if (videoPlaybackMode === 'shuffle-repeat') {
+        const c = vids.length > 1 ? vids.filter(i => i !== from) : vids;
+        return c[Math.floor(Math.random() * c.length)];
+      }
+      const nxt = vids.find(i => i > from);
+      if (nxt !== undefined) return nxt;
+      return videoPlaybackMode === 'repeat-all' ? vids[0] : -1;
+    }
+    function clearPreload(keep) {
+      if (preloadVid) { preloadVid.removeAttribute('src'); try { preloadVid.load(); } catch (e) {} preloadVid = null; }
+      if (preloadItem && preloadItem !== keep && preloadItem !== lbCurrentItem) dropUrl(preloadItem);
+      preloadItem = null;
+    }
+    async function planAndPreloadNext() {
+      const list = getActiveMediaList();
+      const from = currentIndex;
+      const idx = pickNextVideoIdx(list, from);
+      plannedNext = { from, idx };
+      if (idx < 0 || idx === from) { clearPreload(null); return; }
+      const it = list[idx];
+      if (!it || it === preloadItem) return;
+      clearPreload(it);
+      preloadItem = it;
+      const url = await ensureUrl(it);
+      if (!url || preloadItem !== it || plannedNext.from !== currentIndex) return;
+      const v = document.createElement('video');
+      v.muted = true; v.preload = 'auto'; v.playsInline = true;
+      v.setAttribute('playsinline', '');
+      v.src = url;
+      preloadVid = v;
+    }
 
     async function updateLightboxMedia() {
       const activeList = getActiveMediaList();
@@ -6483,12 +6526,15 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
         lbVideo.src = url;
         lbVideo.loop = (videoPlaybackMode === 'repeat-one');
         lbVideo.play().catch(() => {});
+        planAndPreloadNext().catch(() => {});
       } else {
+        clearPreload(null);
+        plannedNext = null;
         lbImg.style.display = 'block';
         lbImg.src = url;
         resetView();
       }
-      if (prev && prev !== current) dropUrl(prev);
+      if (prev && prev !== current && prev !== preloadItem) dropUrl(prev);
     }
 
     lbImg.addEventListener('error', () => {
@@ -6660,51 +6706,15 @@ body.header-hidden { --topbar-height: env(safe-area-inset-top, 0px); }
       }
 
       const activeList = getActiveMediaList();
-      const videoIndices = [];
-      activeList.forEach((file, idx) => {
-        if (file.type === 'video') videoIndices.push(idx);
-      });
-
-      if (videoIndices.length === 0) return;
-
-      if (videoPlaybackMode === 'repeat-all') {
-        let nextIdx = -1;
-        for (let i = 0; i < videoIndices.length; i++) {
-          if (videoIndices[i] > currentIndex) {
-            nextIdx = videoIndices[i];
-            break;
-          }
-        }
-        if (nextIdx === -1) {
-          nextIdx = videoIndices[0];
-        }
+      let nextIdx = (plannedNext && plannedNext.from === currentIndex) ? plannedNext.idx
+                    : pickNextVideoIdx(activeList, currentIndex);
+      if (nextIdx >= 0 && activeList[nextIdx]) {
         currentIndex = nextIdx;
         updateLightboxMedia();
       } else if (videoPlaybackMode === 'play-next') {
-        let nextIdx = -1;
-        for (let i = 0; i < videoIndices.length; i++) {
-          if (videoIndices[i] > currentIndex) {
-            nextIdx = videoIndices[i];
-            break;
-          }
-        }
-        if (nextIdx !== -1) {
-          currentIndex = nextIdx;
-          updateLightboxMedia();
-        } else {
-          showToast('Đã phát hết danh sách video');
-        }
-      } else if (videoPlaybackMode === 'shuffle-repeat') {
-        let candidates = videoIndices;
-        if (videoIndices.length > 1) {
-          candidates = videoIndices.filter(idx => idx !== currentIndex);
-        }
-        const randomIdx = candidates[Math.floor(Math.random() * candidates.length)];
-        currentIndex = randomIdx;
-        updateLightboxMedia();
+        showToast('Đã phát hết danh sách video');
       }
     });
-
     
     // ==========================================
     // CỬ CHỈ CẢM ỨNG TOÀN DIỆN (TOUCH, SWIPE & PINCH-ZOOM CHO IPHONE / IPAD)
